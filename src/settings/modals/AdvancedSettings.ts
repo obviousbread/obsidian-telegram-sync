@@ -19,6 +19,15 @@ export class AdvancedSettingsModal extends Modal {
 
 		this.addConnectionStatusIndicator();
 		this.addDeleteMessagesFromTelegram();
+		new Setting(this.advancedSettingsDiv)
+			.setName("Download audio and video")
+			.setDesc("Includes voice notes, animations and media sent as files. Captions are always kept.")
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.downloadAudioVideo).onChange(async (value) => {
+					this.plugin.settings.downloadAudioVideo = value;
+					await this.plugin.saveSettings();
+				}),
+			);
 		this.addMessageDelimiterSetting();
 		this.addParallelMessageProcessing();
 	}

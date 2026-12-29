@@ -7,9 +7,9 @@
 // TODO NEXT: check reconnecting
 // TODO NEXT: bur in reconnecting on MacBook https://t.me/sm1rnov_id
 import { compareVersions } from "compare-versions";
-export const releaseVersion = "4.0.0";
-export const showNewFeatures = true;
-export let showBreakingChanges = true;
+export const releaseVersion = "4.1.0";
+export const showNewFeatures = false;
+export let showBreakingChanges = false;
 
 const newFeatures = `In this release, security has been enhanced by encrypting the bot token`;
 export const breakingChanges = `⚠️ <b><i>Breaking changes!\n\nBot token may need to be re-entered.</i></b> ⚠️`;

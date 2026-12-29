@@ -45,7 +45,7 @@ export async function isTopicFiltered(
 }
 
 export async function isContentFiltered(msg: TelegramBot.Message, substring: string): Promise<boolean> {
-	return (msg.text || msg.caption || "").contains(substring);
+	return (msg.text || msg.caption || "").includes(substring);
 }
 
 export async function isVoiceTranscriptFiltered(

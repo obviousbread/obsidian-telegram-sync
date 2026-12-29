@@ -1,7 +1,15 @@
 import TelegramBot from "node-telegram-bot-api";
 import { getInlineUrls } from "./getters";
+import { renderRichMessage, RichBlock } from "./richMessage";
 
-export async function convertMessageTextToMarkdown(msg: TelegramBot.Message): Promise<string> {
+export async function convertMessageTextToMarkdown(
+	msg: TelegramBot.Message,
+	links?: Map<RichBlock, string>,
+): Promise<string> {
+	if (msg.rich_message) {
+		const rich = renderRichMessage(msg.rich_message, links || new Map()).text;
+		return [rich || msg.text || msg.caption || "Telegram post", getInlineUrls(msg)].filter(Boolean).join("\n\n");
+	}
 	let text = msg.text || msg.caption || "";
 	const entities = msg.entities || msg.caption_entities || [];
 	const copiedEntities: TelegramBot.MessageEntity[] = structuredClone(entities);

@@ -1,5 +1,21 @@
 # Telegram Sync for Obsidian
 
+## obviousbread fork
+
+Version 4.1.0 adds support for forwarded [Telegram rich messages](https://core.telegram.org/bots/api#richmessage). The plugin saves the article as one Markdown note, preserving the original post link when Telegram supplies it. Headings, lists, quotations, links, tables, code, math and inline attachments stay in reading order. Filters and filenames use plain text.
+
+Under **Advanced settings**, turn off **Download audio and video** to keep captions while skipping video, voice, animations and audio, including media sent as documents. Images and PDFs still follow the file rule. If an attachment fails, the article retains a placeholder and the bot reports the partial import. Complex layouts are approximated in Markdown. Telegram callback buttons become labels.
+
+### Install this fork
+
+1. Disable Telegram Sync in desktop Obsidian. Back up the existing plugin folder.
+2. Copy `main.js`, `manifest.json` and `styles.css` from the [fork release](https://github.com/obviousbread/obsidian-telegram-sync/releases/latest) into `.obsidian/plugins/telegram-sync/`. Keep your existing `data.json`.
+3. Enable Telegram Sync on the device that receives updates. Forward a new post to the bot. Previously skipped messages may need to be forwarded again.
+
+This fork shares the upstream plugin ID. Installing a community update or upstream beta may replace the fork. To build locally, use `npm ci`, `npm run test:messages` and `npm run build`. The tests use simulated updates and an in-memory vault.
+
+## Original project
+
 <a href="https://github.com/soberhacker/obsidian-telegram-sync/releases/latest">
 <img src="https://img.shields.io/github/v/release/soberhacker/obsidian-telegram-sync?label=plugin&display_name=tag&logo=obsidian&color=purple&logoColor=violet">
 </a>&nbsp;<a href="https://github.com/soberhacker/obsidian-telegram-sync">

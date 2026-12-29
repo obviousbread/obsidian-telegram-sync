@@ -53,6 +53,7 @@ export interface TelegramSyncSettings {
 	encryptionByPinCode: boolean;
 	botTokenEncrypted: boolean;
 	deleteMessagesFromTelegram: boolean;
+	downloadAudioVideo: boolean;
 	allowedChats: string[];
 	mainDeviceId: string;
 	pluginVersion: string;
@@ -77,6 +78,7 @@ export const DEFAULT_SETTINGS: TelegramSyncSettings = {
 	encryptionByPinCode: false,
 	botTokenEncrypted: false,
 	deleteMessagesFromTelegram: false,
+	downloadAudioVideo: true,
 	allowedChats: [""],
 	mainDeviceId: "",
 	pluginVersion: "",

@@ -235,7 +235,7 @@ export function addOriginalUserMsg(botMsg: TelegramBot.Message) {
 	let mediaId = "";
 	if (!botMsg.text) {
 		const { fileObject } = getFileObject(botMsg);
-		const fileObjectToUse = fileObject instanceof Array ? fileObject.pop() : fileObject;
+		const fileObjectToUse = Array.isArray(fileObject) ? fileObject[fileObject.length - 1] : fileObject;
 		mediaId = extractMediaId(fileObjectToUse.file_id);
 	}
 

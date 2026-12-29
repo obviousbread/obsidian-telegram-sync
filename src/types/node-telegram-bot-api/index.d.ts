@@ -554,7 +554,16 @@ declare module "node-telegram-bot-api" {
 			all_members_are_administrators?: boolean | undefined;
 		}
 
+		type MessageOrigin = { date: number } & (
+			| { type: "user"; sender_user: User }
+			| { type: "hidden_user"; sender_user_name: string }
+			| { type: "chat"; sender_chat: Chat; author_signature?: string }
+			| { type: "channel"; chat: Chat; message_id: number; author_signature?: string }
+		);
+
 		interface Message {
+			forward_origin?: MessageOrigin;
+			rich_message?: import("src/telegram/bot/message/richMessage").RichMessage;
 			message_id: number;
 			message_thread_id?: number | undefined;
 			from?: User | undefined;

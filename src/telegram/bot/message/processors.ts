@@ -26,6 +26,7 @@ import { defaultFileNameTemplate, defaultNoteNameTemplate } from "src/settings/m
 import { Api } from "telegram";
 import { setReaction } from "../bot";
 import { emoticonProcessed, emoticonProcessedEdited } from "src/telegram/user/config";
+import type { RichBlock } from "./richMessage";
 
 // Delete a message or send a confirmation reply based on settings and message age
 export async function finalizeMessageProcessing(plugin: TelegramSyncPlugin, msg: TelegramBot.Message, error?: Error) {
@@ -95,6 +96,7 @@ export async function applyNoteContentTemplate(
 	templateFilePath: string,
 	msg: TelegramBot.Message,
 	filesLinks: string[] = [],
+	richLinks?: Map<RichBlock, string>,
 ): Promise<string> {
 	let templateContent = "";
 	try {
@@ -107,15 +109,15 @@ export async function applyNoteContentTemplate(
 	}
 
 	const allEmbeddedFilesLinks = filesLinks.length > 0 ? filesLinks.join("\n") : "";
-	const allFilesLinks = allEmbeddedFilesLinks.replace("![", "[");
+	const allFilesLinks = allEmbeddedFilesLinks.replace(/!\[/g, "[");
 	let textContentMd = "";
 	if (!templateContent || templateContent.includes("{{content"))
-		textContentMd = await convertMessageTextToMarkdown(msg);
+		textContentMd = await convertMessageTextToMarkdown(msg, richLinks);
 	// Check if the message is forwarded and extract the required information
 	const forwardFromLink = getForwardFromLink(msg);
 	const fullContent =
 		(forwardFromLink ? `**Forwarded from ${forwardFromLink}**\n\n` : "") +
-		(allEmbeddedFilesLinks ? allEmbeddedFilesLinks + "\n\n" : "") +
+		(allEmbeddedFilesLinks && !richLinks ? allEmbeddedFilesLinks + "\n\n" : "") +
 		textContentMd;
 
 	if (!templateContent) {
@@ -187,11 +189,11 @@ export async function applyFilesPathTemplate(
 	if (!filePathTemplate) return "";
 
 	let processedPath = filePathTemplate.endsWith("/") ? filePathTemplate + defaultFileNameTemplate : filePathTemplate;
-	processedPath = await processBasicVariables(plugin, msg, processedPath, msg.caption);
+	processedPath = await processBasicVariables(plugin, msg, processedPath, msg.text || msg.caption);
 	processedPath = processedPath
 		.replace(/{{file:type}}/g, fileType)
-		.replace(/{{file:name}}/g, fileName)
-		.replace(/{{file:extension}}/g, fileExtension);
+		.replace(/{{file:name}}/g, () => sanitizeFileName(fileName))
+		.replace(/{{file:extension}}/g, () => sanitizeFileName(fileExtension));
 	if (!path.extname(processedPath)) processedPath = processedPath + "." + fileExtension;
 	if (processedPath.endsWith(".")) processedPath = processedPath + fileExtension;
 	return sanitizeFilePath(processedPath);
@@ -266,7 +268,7 @@ export async function processBasicVariables(
 }
 
 function prepareIfPath(isPath: boolean, value: string): string {
-	return isPath ? sanitizeFileName(value) : value;
+	return isPath ? sanitizeFileName(value.trim()) : value;
 }
 
 // Copy tab and blockquotes to every new line of {{content*}} or {{voiceTranscript*}} if they are placed in front of this variables.
@@ -285,7 +287,8 @@ function processText(text: string, leadingChars?: string, property?: string): st
 
 	if (lowerCaseProperty == "text") finalText = text;
 	// if property is length
-	else if (Number.isInteger(parseFloat(lowerCaseProperty))) finalText = text.substring(0, Number(property));
+	else if (Number.isInteger(parseFloat(lowerCaseProperty)))
+		finalText = Array.from(text).slice(0, Number(property)).join("");
 
 	if (finalText) return addLeadingForEveryLine(finalText, leadingChars);
 
@@ -346,6 +349,6 @@ function pasteText(
 			}
 			return prepareIfPath(isPath, processedText);
 		})
-		.replace(allRE, prepareIfPath(isPath, content))
+		.replace(allRE, () => prepareIfPath(isPath, content))
 		.replace(propertyRE, (_, property: string) => prepareIfPath(isPath, processText(text, undefined, property)));
 }

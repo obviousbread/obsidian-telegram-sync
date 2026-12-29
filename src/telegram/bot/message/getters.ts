@@ -2,8 +2,37 @@ import TelegramBot from "node-telegram-bot-api";
 import LinkifyIt from "linkify-it";
 import TelegramSyncPlugin from "src/main";
 import { Topic } from "src/settings/Settings";
+import { readRichMessage } from "./richMessage";
 
-const fileTypes = ["photo", "video", "voice", "document", "audio", "video_note"];
+export function normalizeMessage(msg: TelegramBot.Message): TelegramBot.Message {
+	const result = { ...msg };
+	const origin = msg.forward_origin;
+	if (origin) {
+		result.forward_date = origin.date;
+		switch (origin.type) {
+			case "channel":
+				result.forward_from_chat = origin.chat;
+				result.forward_from_message_id = origin.message_id;
+				result.forward_signature = origin.author_signature;
+				break;
+			case "chat":
+				result.forward_from_chat = origin.sender_chat;
+				result.forward_signature = origin.author_signature;
+				break;
+			case "user":
+				result.forward_from = origin.sender_user;
+				break;
+			case "hidden_user":
+				result.forward_sender_name = origin.sender_user_name;
+		}
+	}
+	if (msg.rich_message) {
+		result.text = readRichMessage(msg.rich_message).text || msg.text || msg.caption || "Telegram post";
+	}
+	return result;
+}
+
+const fileTypes = ["photo", "animation", "video", "voice", "document", "audio", "video_note"];
 
 export function getForwardFromName(msg: TelegramBot.Message): string {
 	let forwardFromName = "";
@@ -14,9 +43,8 @@ export function getForwardFromName(msg: TelegramBot.Message): string {
 				msg.forward_from.first_name + (msg.forward_from.last_name ? " " + msg.forward_from.last_name : "");
 		} else if (msg.forward_from_chat) {
 			forwardFromName =
-				msg.forward_from_chat.title + (msg.forward_signature ? `(${msg.forward_signature})` : "") ||
-				msg.forward_from_chat.username ||
-				"";
+				(msg.forward_from_chat.title || msg.forward_from_chat.username || "") +
+				(msg.forward_signature ? ` (${msg.forward_signature})` : "");
 		} else if (msg.forward_sender_name) {
 			forwardFromName = msg.forward_sender_name;
 		} else if (msg.from) {
@@ -28,35 +56,17 @@ export function getForwardFromName(msg: TelegramBot.Message): string {
 }
 
 export function getForwardFromLink(msg: TelegramBot.Message): string {
-	let forwardFromLink = "";
-	// TODO if msg.from then created by not forwarded from
-	if (msg.forward_from || msg.forward_from_chat || msg.forward_sender_name || msg.from) {
-		const forwardFromName = getForwardFromName(msg);
-		let username = "";
-
-		if (msg.forward_from) {
-			const forward_from_id =
-				msg.forward_from.id < 0 ? msg.forward_from.id.toString().slice(4) : msg.forward_from.id.toString();
-			username = msg.forward_from.username || "no_username_" + forward_from_id;
-		} else if (msg.forward_from_chat) {
-			const forward_from_chat_id =
-				msg.forward_from_chat.id < 0
-					? msg.forward_from_chat.id.toString().slice(4)
-					: msg.forward_from_chat.id.toString();
-			username =
-				(msg.forward_from_chat.username || "c/" + forward_from_chat_id) +
-				"/" +
-				(msg.forward_from_message_id || "999999999");
-		} else if (msg.forward_sender_name) {
-			username = "hidden_account_" + msg.forward_date;
-		} else if (msg.from) {
-			const from_id = msg.from.id < 0 ? msg.from.id.toString().slice(4) : msg.from.id.toString();
-			username = msg.from.username || "no_username_" + from_id;
-		}
-		forwardFromLink = `[${forwardFromName}](https://t.me/${username})`;
+	const name = getForwardFromName(msg).replace(/([\\[\]])/g, "\\$1");
+	if (msg.forward_from_chat) {
+		const chat = msg.forward_from_chat;
+		const post = msg.forward_from_message_id;
+		const path =
+			chat.username || (post && String(chat.id).startsWith("-100") ? "c/" + String(chat.id).slice(4) : "");
+		return path ? `[${name}](https://t.me/${path}${post ? "/" + post : ""})` : name;
 	}
-
-	return forwardFromLink;
+	if (msg.forward_sender_name) return name;
+	const user = msg.forward_from || msg.from;
+	return user?.username ? `[${name}](https://t.me/${user.username})` : name;
 }
 
 export function getUserLink(msg: TelegramBot.Message): string {
@@ -110,12 +120,16 @@ export function getChatLink(msg: TelegramBot.Message, botUser?: TelegramBot.User
 }
 
 export function getUrl(msg: TelegramBot.Message, num = 1, lookInCaptions = true): string {
+	if (msg.rich_message) {
+		const url = readRichMessage(msg.rich_message).urls[num - 1];
+		if (url) return url;
+	}
 	const text = (msg.text || "") + (lookInCaptions && msg.caption ? msg.caption : "");
 	if (!text) return "";
 
 	const linkify = LinkifyIt();
 	const matches = linkify.match(text);
-	return matches ? matches[num - 1].url : "";
+	return matches?.[num - 1]?.url || "";
 }
 
 export function getHashtag(msg: TelegramBot.Message, num = 1, lookInCaptions = true): string {

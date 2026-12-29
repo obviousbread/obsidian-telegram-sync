@@ -15,7 +15,9 @@ import {
 	finalizeMessageProcessing,
 } from "./processors";
 import { ProgressBarType, _3MB, createProgressBar, deleteProgressBar, updateProgressBar } from "../progressBar";
-import { getFileObject } from "./getters";
+import { getFileObject, normalizeMessage } from "./getters";
+import { readRichMessage, RichBlock } from "./richMessage";
+import { isAudioVideo } from "./mediaPolicy";
 import { TFile } from "obsidian";
 import { enqueue } from "src/utils/queues";
 import { _15sec, _1sec, displayAndLog, displayAndLogError } from "src/utils/logUtils";
@@ -26,6 +28,7 @@ import { addOriginalUserMsg, canUpdateProcessingDate } from "src/telegram/user/s
 
 interface MediaGroup {
 	id: string;
+	distributionRule: MessageDistributionRule;
 	notePath: string;
 	initialMsg: TelegramBot.Message;
 	mediaMessages: TelegramBot.Message[];
@@ -52,12 +55,29 @@ export async function handleMessage(plugin: TelegramSyncPlugin, msg: TelegramBot
 	// if user disconnected and should be connected then reconnect it
 	if (!plugin.userConnected) await enqueue(plugin, plugin.restartTelegram, "user");
 
+	// Check access before commands, filtering, or file downloads.
+	const telegramUserName = msg.from?.username ?? "";
+	const allowedChats = plugin.settings.allowedChats;
+
+	if (
+		(!telegramUserName || !allowedChats.includes(telegramUserName)) &&
+		!allowedChats.includes(msg.chat.id.toString())
+	) {
+		const telegramUserNameFull = telegramUserName ? `your username "${telegramUserName}" or` : "";
+		plugin.bot?.sendMessage(
+			msg.chat.id,
+			`Access denied. Add ${telegramUserNameFull} this chat id "${msg.chat.id}" in the plugin setting "Allowed Chats".`,
+			{ reply_to_message_id: msg.message_id },
+		);
+		return;
+	}
+
+	msg = normalizeMessage(msg);
 	const { fileObject, fileType } = getFileObject(msg);
-	// skip system messages
 
 	!isChannelPost && (await enqueue(ifNewReleaseThenShowChanges, plugin, msg));
 
-	if (!msg.text && !fileObject) {
+	if (!msg.text && !fileObject && !msg.forum_topic_created && !msg.forum_topic_edited) {
 		displayAndLog(plugin, `System message skipped`, 0);
 		return;
 	}
@@ -69,12 +89,12 @@ export async function handleMessage(plugin: TelegramSyncPlugin, msg: TelegramBot
 
 	// Skip processing if the message is a "/start" command
 	// https://github.com/soberhacker/obsidian-telegram-sync/issues/109
-	if (msg.text === "/start") {
+	if (!msg.rich_message && !msg.forward_date && msg.text === "/start") {
 		return;
 	}
 
 	// Store topic name if "/topicName " command
-	if (msg.text?.includes("/topicName")) {
+	if (!msg.rich_message && !msg.forward_date && /^\/topicName(?:\s|$)/.test(msg.text || "")) {
 		await plugin.settingsTab?.storeTopicName(msg);
 		return;
 	}
@@ -105,20 +125,6 @@ export async function handleMessage(plugin: TelegramSyncPlugin, msg: TelegramBot
 			)}\n<===`,
 			0,
 		);
-	}
-
-	// Check if message has been sended by allowed users or chats
-	const telegramUserName = msg.from?.username ?? "";
-	const allowedChats = plugin.settings.allowedChats;
-
-	if (!allowedChats.includes(telegramUserName) && !allowedChats.includes(msg.chat.id.toString())) {
-		const telegramUserNameFull = telegramUserName ? `your username "${telegramUserName}" or` : "";
-		plugin.bot?.sendMessage(
-			msg.chat.id,
-			`Access denied. Add ${telegramUserNameFull} this chat id "${msg.chat.id}" in the plugin setting "Allowed Chats".`,
-			{ reply_to_message_id: msg.message_id },
-		);
-		return;
 	}
 
 	// save topic name and skip handling other data
@@ -161,12 +167,35 @@ export async function handleMessageText(
 	msg: TelegramBot.Message,
 	distributionRule: MessageDistributionRule,
 ) {
-	const formattedContent = await applyNoteContentTemplate(plugin, distributionRule.templateFilePath, msg);
 	const notePath = await applyNotePathTemplate(plugin, distributionRule.notePathTemplate, msg);
+	const links = new Map<RichBlock, string>();
+	let failed = 0;
+	if (msg.rich_message) {
+		for (const [block, file] of readRichMessage(msg.rich_message).attachments) {
+			const media = { chat: msg.chat, date: msg.date, message_id: msg.message_id, ...file };
+			if (!distributionRule.filePathTemplate || (!plugin.settings.downloadAudioVideo && isAudioVideo(media)))
+				continue;
+			try {
+				const filePath = await saveAttachment(plugin, msg, distributionRule, media);
+				const saved = plugin.app.vault.getAbstractFileByPath(filePath) as TFile;
+				links.set(block, plugin.app.fileManager.generateMarkdownLink(saved, notePath));
+			} catch {
+				// Keep the article even if an individual attachment is unavailable.
+				links.set(block, `[Telegram: ${block.type} unavailable]`);
+				failed++;
+			}
+		}
+	}
+	const formattedContent = await applyNoteContentTemplate(
+		plugin,
+		distributionRule.templateFilePath,
+		msg,
+		Array.from(links.values()),
+		msg.rich_message ? links : undefined,
+	);
 
-	let noteFolderPath = path.dirname(notePath);
-	if (noteFolderPath != ".") createFolderIfNotExist(plugin.app.vault, noteFolderPath);
-	else noteFolderPath = "";
+	const noteFolderPath = path.dirname(notePath);
+	if (noteFolderPath != ".") await createFolderIfNotExist(plugin.app.vault, noteFolderPath);
 
 	await enqueue(
 		appendContentToNote,
@@ -177,7 +206,11 @@ export async function handleMessageText(
 		plugin.settings.defaultMessageDelimiter ? defaultDelimiter : "",
 		distributionRule.reversedOrder,
 	);
-	await finalizeMessageProcessing(plugin, msg);
+	await finalizeMessageProcessing(
+		plugin,
+		msg,
+		failed ? new Error(`Post saved, but ${failed} attachment(s) could not be downloaded.`) : undefined,
+	);
 }
 
 async function createNoteContent(
@@ -186,20 +219,96 @@ async function createNoteContent(
 	msg: TelegramBot.Message,
 	distributionRule: MessageDistributionRule,
 	filesPaths: string[] = [],
-	error?: Error,
 ) {
 	const filesLinks: string[] = [];
 
-	if (!error) {
-		filesPaths.forEach((fp) => {
-			const filePath = plugin.app.vault.getAbstractFileByPath(fp) as TFile;
-			filesLinks.push(plugin.app.fileManager.generateMarkdownLink(filePath, notePath));
-		});
-	} else {
-		filesLinks.push(`[❌ error while handling file](${error})`);
+	for (const fp of filesPaths) {
+		const file = fp && plugin.app.vault.getAbstractFileByPath(fp);
+		filesLinks.push(
+			file instanceof TFile
+				? plugin.app.fileManager.generateMarkdownLink(file, notePath)
+				: "[Telegram: attachment unavailable]",
+		);
 	}
 
 	return await applyNoteContentTemplate(plugin, distributionRule.templateFilePath, msg, filesLinks);
+}
+
+async function saveAttachment(
+	plugin: TelegramSyncPlugin,
+	msg: TelegramBot.Message,
+	distributionRule: MessageDistributionRule,
+	mediaMsg = msg,
+): Promise<string> {
+	if (!plugin.bot) throw new Error("Telegram bot disconnected");
+	const { fileType, fileObject } = getFileObject(mediaMsg);
+
+	const fileObjectToUse = Array.isArray(fileObject) ? fileObject[fileObject.length - 1] : fileObject;
+	const fileId = fileObjectToUse.file_id;
+	let telegramFileName = ("file_name" in fileObjectToUse && fileObjectToUse.file_name) || "";
+	let fileByteArray: Uint8Array;
+	try {
+		const fileLink = await plugin.bot.getFileLink(fileId);
+		const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
+		telegramFileName =
+			telegramFileName || fileLink?.split("/").pop()?.replace(/file/, `${fileType}_${chatId}`) || "";
+		// TODO add bot file size limits to error "...file is too big..." (https://t.me/c/1536715535/1266)
+		const fileStream = plugin.bot.getFileStream(fileId);
+		const fileChunks: Uint8Array[] = [];
+
+		if (!fileStream) throw new Error("Missing file stream");
+
+		const totalBytes = fileObjectToUse.file_size;
+		let receivedBytes = 0;
+
+		let stage = 0;
+		// show progress bar only if file size > 3MB
+		const progressBarMessage =
+			totalBytes > _3MB ? await createProgressBar(plugin.bot, msg, ProgressBarType.DOWNLOADING) : undefined;
+		try {
+			for await (const chunk of fileStream) {
+				fileChunks.push(chunk);
+				receivedBytes += chunk.length;
+				stage = await updateProgressBar(plugin.bot, msg, progressBarMessage, totalBytes, receivedBytes, stage);
+			}
+		} finally {
+			await deleteProgressBar(plugin.bot, msg, progressBarMessage);
+		}
+
+		fileByteArray = Buffer.concat(fileChunks);
+		if (totalBytes && receivedBytes !== totalBytes) throw new Error("Incomplete file download");
+	} catch (e) {
+		if (msg.rich_message) throw e;
+		const media = await Client.downloadMedia(plugin.bot, msg, fileId, fileObjectToUse.file_size, plugin.botUser);
+		if (!Buffer.isBuffer(media) || !media.length) throw e;
+		fileByteArray = media;
+		const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
+		telegramFileName = telegramFileName || `${fileType}_${chatId}_${msg.message_id}`;
+	}
+
+	const fileExtension =
+		path.extname(telegramFileName).replace(".", "") || extension(fileObjectToUse.mime_type || "") || "file";
+	const fileName = path.basename(telegramFileName, "." + fileExtension);
+
+	let filePath = await applyFilesPathTemplate(
+		plugin,
+		distributionRule.filePathTemplate,
+		msg,
+		fileType,
+		fileExtension,
+		fileName,
+	);
+
+	filePath = await enqueue(
+		getUniqueFilePath,
+		plugin.app.vault,
+		plugin.createdFilePaths,
+		filePath,
+		unixTime2Date(msg.date, msg.message_id),
+		fileExtension,
+	);
+	await plugin.app.vault.createBinary(filePath, fileByteArray);
+	return filePath;
 }
 
 // Handle files received in messages
@@ -209,118 +318,34 @@ export async function handleFiles(
 	distributionRule: MessageDistributionRule,
 ) {
 	if (!plugin.bot) return;
+	if (!plugin.settings.downloadAudioVideo && isAudioVideo(msg)) {
+		if (msg.caption || msg.forward_date) await handleMessageText(plugin, msg, distributionRule);
+		else await finalizeMessageProcessing(plugin, msg);
+		return;
+	}
 	let filePath = "";
-	let telegramFileName = "";
-	let error: Error | undefined = undefined;
-
+	let error: Error | undefined;
 	try {
-		// Iterate through each file type
-		const { fileType, fileObject } = getFileObject(msg);
-
-		const fileObjectToUse = fileObject instanceof Array ? fileObject.pop() : fileObject;
-		const fileId = fileObjectToUse.file_id;
-		telegramFileName = ("file_name" in fileObjectToUse && fileObjectToUse.file_name) || "";
-		let fileByteArray: Uint8Array;
-		try {
-			const fileLink = await plugin.bot.getFileLink(fileId);
-			const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
-			telegramFileName =
-				telegramFileName || fileLink?.split("/").pop()?.replace(/file/, `${fileType}_${chatId}`) || "";
-			// TODO add bot file size limits to error "...file is too big..." (https://t.me/c/1536715535/1266)
-			const fileStream = plugin.bot.getFileStream(fileId);
-			const fileChunks: Uint8Array[] = [];
-
-			if (!fileStream) {
-				return;
-			}
-
-			const totalBytes = fileObjectToUse.file_size;
-			let receivedBytes = 0;
-
-			let stage = 0;
-			// show progress bar only if file size > 3MB
-			const progressBarMessage =
-				totalBytes > _3MB ? await createProgressBar(plugin.bot, msg, ProgressBarType.DOWNLOADING) : undefined;
-			try {
-				for await (const chunk of fileStream) {
-					fileChunks.push(new Uint8Array(chunk));
-					receivedBytes += chunk.length;
-					stage = await updateProgressBar(
-						plugin.bot,
-						msg,
-						progressBarMessage,
-						totalBytes,
-						receivedBytes,
-						stage,
-					);
-				}
-			} finally {
-				await deleteProgressBar(plugin.bot, msg, progressBarMessage);
-			}
-
-			fileByteArray = new Uint8Array(
-				fileChunks.reduce<number[]>((acc, val) => {
-					acc.push(...val);
-					return acc;
-				}, []),
-			);
-		} catch (e) {
-			error = e;
-			const media = await Client.downloadMedia(
-				plugin.bot,
-				msg,
-				fileId,
-				fileObjectToUse.file_size,
-				plugin.botUser,
-			);
-			fileByteArray = media instanceof Buffer ? media : Buffer.alloc(0);
-			const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
-			telegramFileName = telegramFileName || `${fileType}_${chatId}_${msg.message_id}`;
-			error = undefined;
-		}
-		telegramFileName = (msg.document && msg.document.file_name) || telegramFileName;
-		const fileExtension =
-			path.extname(telegramFileName).replace(".", "") || extension(fileObject.mime_type) || "file";
-		const fileName = path.basename(telegramFileName, "." + fileExtension);
-
-		filePath = await applyFilesPathTemplate(
-			plugin,
-			distributionRule.filePathTemplate,
-			msg,
-			fileType,
-			fileExtension,
-			fileName,
-		);
-
-		filePath = await enqueue(
-			getUniqueFilePath,
-			plugin.app.vault,
-			plugin.createdFilePaths,
-			filePath,
-			unixTime2Date(msg.date, msg.message_id),
-			fileExtension,
-		);
-		await plugin.app.vault.createBinary(filePath, fileByteArray);
+		filePath = await saveAttachment(plugin, msg, distributionRule);
 	} catch (e) {
-		if (error) (error as Error).message = (error as Error).message + " | " + e;
-		else error = e;
+		error = e;
 	}
 
-	if (msg.caption || distributionRule.templateFilePath)
+	if (msg.caption || msg.media_group_id || msg.forward_date || distributionRule.templateFilePath)
 		await appendFileToNote(plugin, msg, distributionRule, filePath, error);
 
 	if (msg.media_group_id && !handleMediaGroupIntervalId)
-		handleMediaGroupIntervalId = setInterval(
-			async () => await enqueue(handleMediaGroup, plugin, distributionRule),
-			_1sec,
-		);
+		handleMediaGroupIntervalId = setInterval(async () => await enqueue(handleMediaGroup, plugin), _1sec);
 	else if (!msg.media_group_id) await finalizeMessageProcessing(plugin, msg, error);
 }
 
-async function handleMediaGroup(plugin: TelegramSyncPlugin, distributionRule: MessageDistributionRule) {
+async function handleMediaGroup(plugin: TelegramSyncPlugin) {
 	if (mediaGroups.length > 0 && plugin.messagesLeftCnt == 0) {
-		for (const mg of mediaGroups) {
+		for (const mg of mediaGroups.splice(0)) {
+			const { distributionRule } = mg;
 			try {
+				const folder = path.dirname(mg.notePath);
+				if (folder !== ".") await createFolderIfNotExist(plugin.app.vault, folder);
 				// eslint-disable-next-line @typescript-eslint/no-explicit-any
 				(mg.initialMsg as any).mediaMessages = mg.mediaMessages;
 				const noteContent = await createNoteContent(
@@ -329,7 +354,6 @@ async function handleMediaGroup(plugin: TelegramSyncPlugin, distributionRule: Me
 					mg.initialMsg,
 					distributionRule,
 					mg.filesPaths,
-					mg.error,
 				);
 				await enqueue(
 					appendContentToNote,
@@ -343,8 +367,6 @@ async function handleMediaGroup(plugin: TelegramSyncPlugin, distributionRule: Me
 				await finalizeMessageProcessing(plugin, mg.initialMsg, mg.error);
 			} catch (e) {
 				displayAndLogError(plugin, e, "", "", mg.initialMsg, 0);
-			} finally {
-				mediaGroups.remove(mg);
 			}
 		}
 	}
@@ -357,24 +379,29 @@ async function appendFileToNote(
 	filePath: string,
 	error?: Error,
 ) {
-	let mediaGroup = mediaGroups.find((mg) => mg.id == msg.media_group_id);
+	let mediaGroup = mediaGroups.find(
+		(mg) =>
+			mg.id === msg.media_group_id &&
+			mg.initialMsg.chat.id === msg.chat.id &&
+			mg.distributionRule === distributionRule,
+	);
 	if (mediaGroup) {
 		mediaGroup.filesPaths.push(filePath);
-		if (msg.caption || !mediaGroup.initialMsg) mediaGroup.initialMsg = msg;
-		mediaGroup.mediaMessages.push(msg);
+		if (msg.caption) {
+			mediaGroup.mediaMessages.push(mediaGroup.initialMsg);
+			mediaGroup.initialMsg = msg;
+			mediaGroup.notePath = await applyNotePathTemplate(plugin, distributionRule.notePathTemplate, msg);
+		} else mediaGroup.mediaMessages.push(msg);
 		if (error) mediaGroup.error = error;
 		return;
 	}
 
 	const notePath = await applyNotePathTemplate(plugin, distributionRule.notePathTemplate, msg);
 
-	let noteFolderPath = path.dirname(notePath);
-	if (noteFolderPath != ".") createFolderIfNotExist(plugin.app.vault, noteFolderPath);
-	else noteFolderPath = "";
-
 	if (msg.media_group_id) {
 		mediaGroup = {
 			id: msg.media_group_id,
+			distributionRule,
 			notePath,
 			initialMsg: msg,
 			mediaMessages: [],
@@ -385,7 +412,9 @@ async function appendFileToNote(
 		return;
 	}
 
-	const noteContent = await createNoteContent(plugin, notePath, msg, distributionRule, [filePath], error);
+	const noteFolderPath = path.dirname(notePath);
+	if (noteFolderPath !== ".") await createFolderIfNotExist(plugin.app.vault, noteFolderPath);
+	const noteContent = await createNoteContent(plugin, notePath, msg, distributionRule, [filePath]);
 
 	await enqueue(
 		appendContentToNote,
@@ -405,6 +434,7 @@ export async function ifNewReleaseThenShowChanges(plugin: TelegramSyncPlugin, ms
 	plugin.settings.pluginVersion = release.releaseVersion;
 	await plugin.saveSettings();
 
+	if (!release.showNewFeatures && !release.showBreakingChanges) return;
 	if (plugin.userConnected && (await Client.subscribedOnInsiderChannel())) return;
 
 	if (plugin.settings.pluginVersion && release.showNewFeatures) {
