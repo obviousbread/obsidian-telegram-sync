@@ -1,4 +1,4 @@
-import TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 import { Api, TelegramClient } from "telegram";
 import { getFileObject } from "../bot/message/getters";
 import { extractMediaId } from "./botFileToMessageMedia";

@@ -1,4 +1,4 @@
-import TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 import { Notice } from "obsidian";
 import TelegramSyncPlugin from "src/main";
 import { stopUpdatingProcessingDate } from "src/telegram/user/sync";
@@ -67,7 +67,7 @@ export async function displayAndLogError(
 	if (error.stack) console.log(error.stack);
 	if (msg) {
 		await plugin.bot?.sendMessage(msg.chat.id, `...❌...\n\n${beautyError}`, {
-			reply_to_message_id: msg.message_id,
+			reply_parameters: { message_id: msg.message_id },
 		});
 	}
 	if (addToCache)

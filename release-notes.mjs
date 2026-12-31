@@ -7,11 +7,11 @@
 // TODO NEXT: check reconnecting
 // TODO NEXT: bur in reconnecting on MacBook https://t.me/sm1rnov_id
 import { compareVersions } from "compare-versions";
-export const releaseVersion = "4.1.0";
+export const releaseVersion = "4.1.1";
 export const showNewFeatures = false;
 export let showBreakingChanges = false;
 
-const newFeatures = `In this release, security has been enhanced by encrypting the bot token`;
+const newFeatures = `Telegram Sync now uses updated Telegram, link detection and attachment dependencies.`;
 export const breakingChanges = `⚠️ <b><i>Breaking changes!\n\nBot token may need to be re-entered.</i></b> ⚠️`;
 export const telegramChannelLink = "https://t.me/obsidian_telegram_sync";
 export const insiderFeaturesLink =

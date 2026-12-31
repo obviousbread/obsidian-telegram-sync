@@ -1,4 +1,4 @@
-import type TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 
 // Incoming Bot API objects. RichText may be a string, a sequence, or a nested entity.
 type RichText =

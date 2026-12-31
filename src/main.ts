@@ -1,6 +1,6 @@
 import { Plugin } from "obsidian";
 import { DEFAULT_SETTINGS, TelegramSyncSettings, TelegramSyncSettingTab } from "./settings/Settings";
-import TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 import { machineIdSync } from "node-machine-id";
 import {
 	_15sec,
@@ -48,8 +48,7 @@ export default class TelegramSyncPlugin extends Plugin {
 	userConnected = false;
 	checkingBotConnection = false;
 	checkingUserConnection = false;
-	// TODO LOW: TelegramSyncBot extends TelegramBot
-	bot?: TelegramBot;
+	bot?: TelegramBot.SyncBot;
 	botUser?: TelegramBot.User;
 	createdFilePaths: string[] = [];
 	currentDeviceId = machineIdSync(true);
@@ -143,7 +142,7 @@ export default class TelegramSyncPlugin extends Plugin {
 			if (needRestartInterval) this.setRestartTelegramInterval(_15sec);
 			else if (this.bot && !sessionType && os.type() == "Darwin" && this.isBotConnected()) {
 				try {
-					this.botUser = await this.bot.getMe();
+					this.botUser = await this.bot.api.getMe();
 				} catch {
 					this.setBotStatus("disconnected");
 					this.userConnected = false;
@@ -262,7 +261,7 @@ export default class TelegramSyncPlugin extends Plugin {
 	}
 
 	async getBotUser(): Promise<TelegramBot.User> {
-		this.botUser = this.botUser || (await this.bot?.getMe());
+		this.botUser = this.botUser || (await this.bot?.api.getMe());
 		if (!this.botUser) throw new Error("Can't get access to bot info. Restart the Telegram Sync plugin");
 		return this.botUser;
 	}

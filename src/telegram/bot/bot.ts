@@ -1,4 +1,5 @@
-import TelegramBot from "node-telegram-bot-api";
+import { TelegramApiError } from "node-telegram-bot-api";
+import { SyncBot, Message } from "./client";
 import TelegramSyncPlugin from "src/main";
 import { _1sec, displayAndLog } from "src/utils/logUtils";
 import { handleMessage } from "./message/handlers";
@@ -17,37 +18,25 @@ export async function connect(plugin: TelegramSyncPlugin) {
 			plugin.checkingBotConnection = false;
 			return;
 		}
-		// Create a new bot instance and start polling
-		plugin.bot = new TelegramBot(await enqueue(plugin, plugin.getBotToken));
-		const bot = plugin.bot;
-		// Set connected flag to false and log errors when a polling error occurs
-		bot.on("polling_error", async (error: unknown) => {
-			handlePollingError(plugin, error);
-		});
-
-		bot.on("channel_post", async (msg) => {
-			await enqueueByCondition(!plugin.settings.parallelMessageProcessing, handleMessage, plugin, msg, true);
-		});
-
-		bot.on("edited_message", async (msg) => {
-			await enqueueByCondition(!plugin.settings.parallelMessageProcessing, handleMessage, plugin, msg);
-		});
-
-		bot.on("message", async (msg) => {
-			await enqueueByCondition(!plugin.settings.parallelMessageProcessing, handleMessage, plugin, msg);
-		});
-
-		// Check if the bot is connected and set the connected flag accordingly
-		try {
-			plugin.botUser = await bot.getMe();
-			plugin.lastPollingErrors = [];
-		} finally {
-			await bot.startPolling();
-		}
+		const bot = new SyncBot(await enqueue(plugin, plugin.getBotToken));
+		plugin.bot = bot;
+		registerMessages(plugin, bot);
+		await bot.init();
+		if (plugin.bot !== bot) return;
+		plugin.botUser = bot.botInfo;
+		plugin.lastPollingErrors = [];
+		// In SDK v2 the polling promise settles only after shutdown or a fatal error.
+		bot.polling = bot
+			.startPolling(undefined, {
+				onError: (error) => handlePollingError(plugin, error),
+			})
+			.catch((error) => {
+				if (plugin.bot === bot) plugin.setBotStatus("disconnected", error);
+			});
 		plugin.setBotStatus("connected");
 		plugin.time4processOldMessages = true;
 	} catch (error) {
-		if (!plugin.bot || !plugin.bot.isPolling()) {
+		if (!plugin.bot || !plugin.bot.isRunning()) {
 			plugin.setBotStatus("disconnected", error);
 		}
 	} finally {
@@ -58,7 +47,12 @@ export async function connect(plugin: TelegramSyncPlugin) {
 // Stop the bot polling
 export async function disconnect(plugin: TelegramSyncPlugin) {
 	try {
-		plugin.bot && (await plugin.bot.stopPolling());
+		const bot = plugin.bot;
+		if (bot) {
+			bot.stop();
+			await bot.polling;
+			await bot.close();
+		}
 	} finally {
 		plugin.bot = undefined;
 		plugin.botUser = undefined;
@@ -66,55 +60,56 @@ export async function disconnect(plugin: TelegramSyncPlugin) {
 	}
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function handlePollingError(plugin: TelegramSyncPlugin, error: any) {
-	let pollingError = "unknown";
+export function registerMessages(plugin: TelegramSyncPlugin, bot: SyncBot) {
+	bot.on(["message", "edited_message", "channel_post"], async (context) => {
+		const message = context.message ?? context.editedMessage ?? context.channelPost;
+		if (!message) return;
+		const parallel = plugin.settings.parallelMessageProcessing;
+		const pending = enqueueByCondition(!parallel, handleMessage, plugin, message, !!context.channelPost);
+		if (parallel) void pending.catch((error) => console.error("Telegram Sync", error));
+		else await pending;
+	});
+}
 
-	try {
-		const errorCode = error.response.body.error_code;
-
-		if (errorCode === 409) {
-			pollingError = "twoBotInstances";
-		}
-
-		if (errorCode === 401) {
-			pollingError = "unAuthorized";
-		}
-	} catch {
-		try {
-			pollingError = error.code === "EFATAL" ? "fatalError" : pollingError;
-		} catch {
-			pollingError = "unknown";
-		}
-	}
-
-	if (plugin.lastPollingErrors.length == 0 || !plugin.lastPollingErrors.includes(pollingError)) {
+function handlePollingError(plugin: TelegramSyncPlugin, error: unknown) {
+	const code = error instanceof TelegramApiError ? error.errorCode : undefined;
+	const pollingError = code === 409 ? "twoBotInstances" : code === 401 ? "unAuthorized" : "unknown";
+	if (!plugin.lastPollingErrors.includes(pollingError)) {
 		plugin.lastPollingErrors.push(pollingError);
-		if (!(pollingError == "twoBotInstances")) {
-			plugin.setBotStatus("disconnected", error);
+		if (pollingError !== "twoBotInstances") {
+			plugin.setBotStatus("disconnected", error instanceof Error ? error : undefined);
 		}
 	}
 
-	if (!(pollingError == "twoBotInstances")) checkConnectionAfterError(plugin);
+	if (pollingError !== "twoBotInstances") checkConnectionAfterError(plugin);
 }
 
 async function checkConnectionAfterError(plugin: TelegramSyncPlugin, intervalInSeconds = 15) {
-	if (plugin.checkingBotConnection || !plugin.bot || !plugin.bot.isPolling()) return;
-	if (!plugin.checkingBotConnection && plugin.isBotConnected()) plugin.lastPollingErrors = [];
+	if (plugin.checkingBotConnection || !plugin.bot || !plugin.bot.isRunning()) return;
+	const bot = plugin.bot;
+	if (plugin.isBotConnected()) plugin.lastPollingErrors = [];
 	try {
 		plugin.checkingBotConnection = true;
 		await new Promise((resolve) => setTimeout(resolve, intervalInSeconds * _1sec));
-		plugin.botUser = await plugin.bot.getMe();
+		if (plugin.bot !== bot || !bot.isRunning()) return;
+		const user = await bot.api.getMe();
+		if (plugin.bot !== bot || !bot.isRunning()) return;
+		plugin.botUser = user;
 		plugin.setBotStatus("connected");
 		plugin.lastPollingErrors = [];
-		plugin.checkingBotConnection = false;
 		reconnect(plugin);
 		plugin.time4processOldMessages = true;
 	} catch {
+		// The restart timer retries a disconnected bot.
+	} finally {
 		plugin.checkingBotConnection = false;
 	}
 }
 
-export async function setReaction(plugin: TelegramSyncPlugin, msg: TelegramBot.Message, emoji: string) {
-	await plugin.bot?.setMessageReaction(msg.chat.id, msg.message_id, { reaction: [{ emoji: emoji, type: "emoji" }] });
+export async function setReaction(plugin: TelegramSyncPlugin, msg: Message, emoji: string) {
+	await plugin.bot?.api.setMessageReaction({
+		chat_id: msg.chat.id,
+		message_id: msg.message_id,
+		reaction: [{ emoji: emoji, type: "emoji" }],
+	});
 }

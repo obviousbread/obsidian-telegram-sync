@@ -1,4 +1,4 @@
-import TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 import TelegramSyncPlugin from "../../../main";
 import {
 	getChatId,
@@ -83,7 +83,7 @@ export async function finalizeMessageProcessing(plugin: TelegramSyncPlugin, msg:
 			});
 		} else if (needReply) {
 			await plugin.bot?.sendMessage(msg.chat.id, ok_msg + errorMessage, {
-				reply_to_message_id: msg.message_id,
+				reply_parameters: { message_id: msg.message_id },
 				disable_notification: true,
 			});
 		}
