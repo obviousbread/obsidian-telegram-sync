@@ -1,13 +1,13 @@
 const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
-const { Readable } = require("node:stream");
-const TelegramBot = require("node-telegram-bot-api");
 const { buildSync } = require("esbuild");
 
 // Bundle the production handler with in-memory Obsidian and no MTProto connection.
 const output = buildSync({
 	stdin: {
 		contents: `
+			export * from "./src/telegram/bot/client";
+			export * from "./src/telegram/bot/bot";
 			export * from "./src/telegram/bot/message/handlers";
 			export * from "./src/telegram/bot/message/getters";
 			export * from "./src/telegram/bot/message/convertToMarkdown";
@@ -47,7 +47,7 @@ function load(name) {
 	return require(name);
 }
 new Function("module", "require", output)(api, load);
-const { handleMessage, convertMessageTextToMarkdown, normalizeMessage, getForwardFromLink, isAudioVideo } = api.exports;
+const { convertMessageTextToMarkdown, normalizeMessage, getForwardFromLink, isAudioVideo } = api.exports;
 after(() => {
 	api.exports.clearTooManyRequestsInterval();
 	api.exports.clearHandleMediaGroupInterval();
@@ -68,14 +68,17 @@ function setup() {
 		reactions = [],
 		replies = [];
 	const rule = api.exports.createDefaultMessageDistributionRule();
-	const bot = new TelegramBot("offline");
-	bot.getFileLink = async (id) => {
+	const bot = new api.exports.SyncBot("offline");
+	bot.api.getMe = async () => ({ id: 1, is_bot: true, first_name: "Bot" });
+	bot.download = async (id) => {
 		downloads.push(id);
-		return "https://example.org/file.jpg";
+		return { path: "file.jpg", stream: new Response(id).body };
 	};
-	bot.getFileStream = (id) => Readable.from([Buffer.from(id)]);
-	bot.setMessageReaction = async (...args) => reactions.push(args);
-	bot.sendMessage = async (...args) => replies.push(args);
+	bot.api.setMessageReaction = async (params) => reactions.push(params);
+	bot.api.sendMessage = async (params) => replies.push(params);
+	bot.catch((error) => {
+		throw error;
+	});
 	const vault = {
 		getAbstractFileByPath: (path) => files.get(path),
 		createFolder: async (path) => files.set(path, new TFolder()),
@@ -101,14 +104,11 @@ function setup() {
 			processOldMessagesSettings: {},
 		},
 	};
-	let pending;
-	bot.on("message", (msg) => {
-		pending = handleMessage(plugin, msg);
-	});
-	async function send(fields) {
-		bot.processUpdate({
+	api.exports.registerMessages(plugin, bot);
+	async function send(fields, kind = "message") {
+		await bot.handleUpdate({
 			update_id: 5,
-			message: {
+			[kind]: {
 				message_id: 123,
 				date: 1700000055,
 				chat: { id: 99, type: "private" },
@@ -117,7 +117,6 @@ function setup() {
 				...fields,
 			},
 		});
-		await pending;
 	}
 	const notes = () => [...files.values()].filter((f) => f.path?.endsWith(".md"));
 	return { files, downloads, reactions, replies, rule, send, notes, plugin };
@@ -191,7 +190,7 @@ test("nested blocks, tables, literal code, custom emoji, math and future blocks"
 
 test("a failed attachment preserves text and does not acknowledge the post", async () => {
 	const { send, notes, reactions, plugin } = setup();
-	plugin.bot.getFileLink = async () => {
+	plugin.bot.download = async () => {
 		throw new Error("offline");
 	};
 	await send(rich({ type: "photo", photo: [{ file_id: "lost" }], caption: { text: "Подпись" } }, paragraph("После")));
@@ -284,4 +283,66 @@ test("a captioned album keeps uncaptioned photos in a single note", async () => 
 	assert.ok(notes()[0].path.includes("Альбом"));
 	assert.equal(notes()[0].data.match(/!\[\[/g).length, 2);
 	assert.equal(reactions.length, 1);
+});
+
+test("the SDK routes edits and channel posts and sends reactions to the original message", async () => {
+	for (const kind of ["edited_message", "channel_post"]) {
+		const { send, notes, reactions } = setup();
+		await send({ text: "Обновление", forward_origin: undefined }, kind);
+		assert.equal(notes().length, 1);
+		assert.match(notes()[0].data, /Обновление/);
+		assert.equal(reactions[0].chat_id, 99);
+		assert.equal(reactions[0].message_id, 123);
+	}
+});
+
+test(
+	"polling starts without blocking connection and disconnect cancels the outstanding request",
+	{ timeout: 3000 },
+	async (t) => {
+		const { plugin } = setup();
+		plugin.settings.botToken = "offline";
+		plugin.getBotToken = async function getBotToken() {
+			return "offline";
+		};
+		let status;
+		plugin.setBotStatus = (value) => {
+			status = value;
+		};
+		let started;
+		const polling = new Promise((resolve) => {
+			started = resolve;
+		});
+		t.mock.method(globalThis, "fetch", async (url, options) => {
+			if (url.endsWith("/getMe"))
+				return Response.json({ ok: true, result: { id: 1, is_bot: true, first_name: "Bot" } });
+			assert.ok(url.endsWith("/getUpdates"));
+			started();
+			return new Promise((_, reject) =>
+				options.signal.addEventListener("abort", () => reject(options.signal.reason)),
+			);
+		});
+		await api.exports.connect(plugin);
+		await polling;
+		assert.equal(status, "connected");
+		const bot = plugin.bot;
+		assert.ok(bot.isRunning());
+		await api.exports.disconnect(plugin);
+		assert.equal(status, "disconnected");
+		assert.equal(bot.isRunning(), false);
+	},
+);
+
+test("the SDK requests the file once and rejects failed downloads", async (t) => {
+	const bot = new api.exports.SyncBot("offline");
+	bot.api.getFile = async ({ file_id }) => ({ file_path: "photos/" + file_id });
+	const download = t.mock.method(globalThis, "fetch", async (url) => {
+		if (url.endsWith("/photos/lost")) return new Response(null, { status: 404 });
+		assert.equal(url, "https://api.telegram.org/file/botoffline/photos/photo.jpg");
+		return new Response("bytes");
+	});
+	const { stream } = await bot.download("photo.jpg");
+	assert.equal(await new Response(stream).text(), "bytes");
+	assert.equal(download.mock.callCount(), 1);
+	await assert.rejects(bot.download("lost"), /404/);
 });

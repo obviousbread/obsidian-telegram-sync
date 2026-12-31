@@ -1,4 +1,4 @@
-import TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 import { getInlineUrls } from "./getters";
 import { renderRichMessage, RichBlock } from "./richMessage";
 

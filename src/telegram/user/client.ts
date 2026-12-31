@@ -1,7 +1,7 @@
 import { Api, TelegramClient } from "telegram";
 import { StoreSession } from "telegram/sessions";
 import { releaseVersion, versionALessThanVersionB } from "release-notes.mjs";
-import TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 import QRCode from "qrcode";
 import os from "os";
 import { convertBotFileToMessageMedia } from "../convertors/botFileToMessageMedia";
@@ -193,7 +193,7 @@ export async function checkUserService(): Promise<{ checkedClient: TelegramClien
 
 // download files > 20MB
 export async function downloadMedia(
-	bot: TelegramBot,
+	bot: TelegramBot.SyncBot,
 	botMsg: TelegramBot.Message,
 	fileId: string,
 	fileSize: number,
@@ -246,7 +246,7 @@ export async function sendReaction(botUser: TelegramBot.User, botMsg: TelegramBo
 }
 
 export async function transcribeAudio(
-	bot: TelegramBot,
+	bot: TelegramBot.SyncBot,
 	botMsg: TelegramBot.Message,
 	botUser?: TelegramBot.User,
 	mediaId?: string,

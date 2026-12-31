@@ -1,4 +1,4 @@
-import TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 import { MessageDistributionRule, MessageFilterCondition, ConditionType } from "src/settings/messageDistribution";
 import { getForwardFromName, getTopic } from "./getters";
 import TelegramSyncPlugin from "src/main";

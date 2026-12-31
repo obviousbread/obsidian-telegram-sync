@@ -9,7 +9,7 @@ export class FileSuggest extends TextInputSuggest<TFile> {
 		public inputEl: HTMLInputElement,
 		public plugin: TelegramSyncPlugin,
 	) {
-		super(inputEl);
+		super(inputEl, plugin.app);
 	}
 
 	getSuggestions(input_str: string): TFile[] {

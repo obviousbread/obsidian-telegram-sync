@@ -1,4 +1,5 @@
-import TelegramBot, { Message, MessageEntity, MessageEntityType } from "node-telegram-bot-api"; // Import the Message interface from node-telegram-bot-api
+import type * as TelegramBot from "src/telegram/bot/client";
+import type { Message, MessageEntity, MessageEntityType } from "src/telegram/bot/client";
 import { Api } from "telegram";
 import { Entity } from "telegram/define";
 

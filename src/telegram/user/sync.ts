@@ -5,7 +5,7 @@ import TelegramSyncPlugin from "src/main";
 import { Dialog } from "telegram/tl/custom/dialog";
 import { _5sec, cleanErrorCache, displayAndLog, displayAndLogError, _day, errorCache } from "src/utils/logUtils";
 import { Notice } from "obsidian";
-import TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 import { extractMediaId } from "../convertors/botFileToMessageMedia";
 import { getFileObject } from "../bot/message/getters";
 import { findUserMsg } from "../convertors/botMessageToClientMessage";

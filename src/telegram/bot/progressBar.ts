@@ -1,4 +1,4 @@
-import TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 import { checkIfTooManyRequests, isTooManyRequests } from "./tooManyRequests";
 
 export enum ProgressBarType {
@@ -11,12 +11,12 @@ export enum ProgressBarType {
 export const _3MB = 3 * 1024 * 1024;
 
 export async function createProgressBar(
-	bot: TelegramBot,
+	bot: TelegramBot.SyncBot,
 	msg: TelegramBot.Message,
 	action: ProgressBarType,
 ): Promise<TelegramBot.Message | undefined> {
 	return await bot.sendMessage(msg.chat.id, action, {
-		reply_to_message_id: msg.message_id,
+		reply_parameters: { message_id: msg.message_id },
 		reply_markup: { inline_keyboard: createProgressBarKeyboard(0).inline_keyboard },
 		disable_notification: true,
 	});
@@ -24,7 +24,7 @@ export async function createProgressBar(
 
 // redraw the progress bar to current process state
 export async function updateProgressBar(
-	bot: TelegramBot,
+	bot: TelegramBot.SyncBot,
 	msg: TelegramBot.Message,
 	progressBarMessage: TelegramBot.Message | undefined,
 	total: number,
@@ -35,12 +35,11 @@ export async function updateProgressBar(
 	const stage = Math.ceil((current / total) * 10);
 	if (previousStage == stage || isTooManyRequests) return stage;
 	try {
-		await bot.editMessageReplyMarkup(
-			{
-				inline_keyboard: createProgressBarKeyboard(stage).inline_keyboard,
-			},
-			{ chat_id: msg.chat.id, message_id: progressBarMessage.message_id },
-		);
+		await bot.api.editMessageReplyMarkup({
+			chat_id: msg.chat.id,
+			message_id: progressBarMessage.message_id,
+			reply_markup: createProgressBarKeyboard(stage),
+		});
 	} catch (e) {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		if (!checkIfTooManyRequests(e)) console.log(`Telegram Sync => ${e}`);
@@ -49,7 +48,7 @@ export async function updateProgressBar(
 }
 
 export async function deleteProgressBar(
-	bot: TelegramBot,
+	bot: TelegramBot.SyncBot,
 	msg: TelegramBot.Message,
 	progressBarMessage: TelegramBot.Message | undefined,
 ) {

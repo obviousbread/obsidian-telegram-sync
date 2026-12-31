@@ -1,10 +1,9 @@
 /* eslint-disable no-mixed-spaces-and-tabs */
 import TelegramSyncPlugin from "../../../main";
-import TelegramBot from "node-telegram-bot-api";
+import type * as TelegramBot from "src/telegram/bot/client";
 import { appendContentToNote, createFolderIfNotExist, defaultDelimiter, getUniqueFilePath } from "src/utils/fsUtils";
 import * as release from "../../../../release-notes.mjs";
 import { donationInlineKeyboard } from "./donation";
-import { SendMessageOptions } from "node-telegram-bot-api";
 import path from "path";
 import * as Client from "../../user/client";
 import { extension } from "mime-types";
@@ -64,10 +63,10 @@ export async function handleMessage(plugin: TelegramSyncPlugin, msg: TelegramBot
 		!allowedChats.includes(msg.chat.id.toString())
 	) {
 		const telegramUserNameFull = telegramUserName ? `your username "${telegramUserName}" or` : "";
-		plugin.bot?.sendMessage(
+		await plugin.bot?.sendMessage(
 			msg.chat.id,
 			`Access denied. Add ${telegramUserNameFull} this chat id "${msg.chat.id}" in the plugin setting "Allowed Chats".`,
-			{ reply_to_message_id: msg.message_id },
+			{ reply_parameters: { message_id: msg.message_id } },
 		);
 		return;
 	}
@@ -248,15 +247,12 @@ async function saveAttachment(
 	let telegramFileName = ("file_name" in fileObjectToUse && fileObjectToUse.file_name) || "";
 	let fileByteArray: Uint8Array;
 	try {
-		const fileLink = await plugin.bot.getFileLink(fileId);
+		const { path: fileLink, stream: fileStream } = await plugin.bot.download(fileId);
 		const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
 		telegramFileName =
 			telegramFileName || fileLink?.split("/").pop()?.replace(/file/, `${fileType}_${chatId}`) || "";
 		// TODO add bot file size limits to error "...file is too big..." (https://t.me/c/1536715535/1266)
-		const fileStream = plugin.bot.getFileStream(fileId);
 		const fileChunks: Uint8Array[] = [];
-
-		if (!fileStream) throw new Error("Missing file stream");
 
 		const totalBytes = fileObjectToUse.file_size;
 		let receivedBytes = 0;
@@ -266,7 +262,10 @@ async function saveAttachment(
 		const progressBarMessage =
 			totalBytes > _3MB ? await createProgressBar(plugin.bot, msg, ProgressBarType.DOWNLOADING) : undefined;
 		try {
-			for await (const chunk of fileStream) {
+			const reader = fileStream.getReader();
+			for (;;) {
+				const { done, value: chunk } = await reader.read();
+				if (done) break;
 				fileChunks.push(chunk);
 				receivedBytes += chunk.length;
 				stage = await updateProgressBar(plugin.bot, msg, progressBarMessage, totalBytes, receivedBytes, stage);
@@ -438,7 +437,7 @@ export async function ifNewReleaseThenShowChanges(plugin: TelegramSyncPlugin, ms
 	if (plugin.userConnected && (await Client.subscribedOnInsiderChannel())) return;
 
 	if (plugin.settings.pluginVersion && release.showNewFeatures) {
-		const options: SendMessageOptions = {
+		const options: TelegramBot.SendMessageOptions = {
 			parse_mode: "HTML",
 			reply_markup: { inline_keyboard: donationInlineKeyboard },
 		};

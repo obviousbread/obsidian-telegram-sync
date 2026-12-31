@@ -1,5 +1,5 @@
-import TelegramBot from "node-telegram-bot-api";
-import LinkifyIt from "linkify-it";
+import type * as TelegramBot from "src/telegram/bot/client";
+import { LinkifyIt } from "linkify-it";
 import TelegramSyncPlugin from "src/main";
 import { Topic } from "src/settings/Settings";
 import { readRichMessage } from "./richMessage";
@@ -11,18 +11,22 @@ export function normalizeMessage(msg: TelegramBot.Message): TelegramBot.Message 
 		result.forward_date = origin.date;
 		switch (origin.type) {
 			case "channel":
+				if (!("chat" in origin)) break;
 				result.forward_from_chat = origin.chat;
 				result.forward_from_message_id = origin.message_id;
 				result.forward_signature = origin.author_signature;
 				break;
 			case "chat":
+				if (!("sender_chat" in origin)) break;
 				result.forward_from_chat = origin.sender_chat;
 				result.forward_signature = origin.author_signature;
 				break;
 			case "user":
+				if (!("sender_user" in origin)) break;
 				result.forward_from = origin.sender_user;
 				break;
 			case "hidden_user":
+				if (!("sender_user_name" in origin)) break;
 				result.forward_sender_name = origin.sender_user_name;
 		}
 	}
@@ -127,7 +131,7 @@ export function getUrl(msg: TelegramBot.Message, num = 1, lookInCaptions = true)
 	const text = (msg.text || "") + (lookInCaptions && msg.caption ? msg.caption : "");
 	if (!text) return "";
 
-	const linkify = LinkifyIt();
+	const linkify = new LinkifyIt();
 	const matches = linkify.match(text);
 	return matches?.[num - 1]?.url || "";
 }
