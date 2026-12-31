@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-telegram-sync",
-	"version": "4.1.0",
+	"version": "4.1.1",
 	"description": "Transfer messages and files from Telegram bot to Obsidian.",
 	"main": "main.js",
 	"scripts": {
@@ -29,13 +29,12 @@
 		"@typescript-eslint/eslint-plugin": "5.29.0",
 		"@typescript-eslint/parser": "5.29.0",
 		"builtin-modules": "3.3.0",
-		"esbuild": "0.17.3",
+		"esbuild": "0.28.2",
 		"eslint": "^8.47.0",
 		"eslint-config-prettier": "latest",
 		"eslint-plugin-prettier": "latest",
-		"obsidian": "latest",
+		"obsidian": "1.16.0",
 		"prettier": "latest",
-		"release-please": "^16.14.0",
 		"tslib": "2.4.0",
 		"typescript": "4.7.4"
 	},
